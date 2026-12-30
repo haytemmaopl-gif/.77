@@ -1,15 +1,28 @@
 package com.hamza.musaidi
 
-import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
+val GEMINI_API_KEY = "لصق_المفتاح_هنا"
+
 class Agent(private val s: AssistantService) {
     suspend fun run(command: String) {
-        val prefs = s.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val key = prefs.getString("key", "").orEmpty()
-        val model = prefs.getString("model", "claude-haiku-5-5").orEmpty()
-        if (key.isBlank()) return s.say("أضف مفتاح API من الإعدادات")
+        val key = GEMINI_API_KEY.trim()
+        val model = "gemini-3.5-flash-lite"
+        val noKey = key.isBlank() || key.startsWith("لصق")
+
+        val match = Regex("^(افتح|إفتح|فتح|شغل|شغّل)\\s+(.+)$").find(command.trim())
+        if (match != null) {
+            val rest = match.groupValues[2]
+            val simple = !rest.contains(" و")
+            if (simple || noKey) {
+                val name = rest.substringBefore(" و")
+                if (!s.openApp(name)) return s.say("لم أجد التطبيق $name")
+                return s.say(if (simple) "فتحت $name" else "فتحت $name، وباقي الأمر يحتاج مفتاح Gemini")
+            }
+        }
+        if (noKey) return s.say("دون مفتاح أنفذ أوامر الفتح فقط، مثل: افتح يوتيوب")
+
         val history = mutableListOf<String>()
         try {
             repeat(15) {
