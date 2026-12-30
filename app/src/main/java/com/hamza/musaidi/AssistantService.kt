@@ -13,6 +13,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,21 @@ import kotlin.coroutines.resume
 object Ui {
     var service by mutableStateOf<AssistantService?>(null)
     var status by mutableStateOf("اضغط المايك وتكلم")
+    val logs = mutableStateListOf<String>()
+
+    fun log(message: String) {
+        status = message
+        logs.add(0, message)
+        while (logs.size > 100) logs.removeAt(logs.lastIndex)
+    }
 }
+
+fun norm(text: String): String = text.lowercase()
+    .replace(Regex("[\u064B-\u0652]"), "")
+    .replace(Regex("[أإآ]"), "ا")
+    .replace('ة', 'ه')
+    .replace('ى', 'ي')
+    .trim()
 
 class AssistantService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -36,17 +51,35 @@ class AssistantService : AccessibilityService() {
     private var tts: TextToSpeech? = null
     private val risky = listOf("ادفع", "الدفع", "شراء", "تأكيد", "إتمام", "حذف", "إرسال",
         "pay", "buy", "checkout", "order", "confirm", "delete", "send")
+    private val aliases = mapOf(
+        "يوتيوب" to "youtube", "واتساب" to "whatsapp", "فيسبوك" to "facebook",
+        "انستغرام" to "instagram", "انستقرام" to "instagram", "تيليجرام" to "telegram",
+        "تلغرام" to "telegram", "كروم" to "chrome", "طلبات" to "talabat",
+        "تيكتوك" to "tiktok", "اعدادات" to "settings", "خرائط" to "maps")
 
     override fun onServiceConnected() {
-        tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ar", "SA") }
         Ui.service = this
+        Ui.log("خدمة التحكم مفعلة")
+        tts = TextToSpeech(this) { code ->
+            if (code != TextToSpeech.SUCCESS) {
+                Ui.log("خطأ: تعذر تشغيل محرك النطق")
+            } else {
+                val result = tts?.setLanguage(Locale("ar", "SA")) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                if (result < TextToSpeech.LANG_AVAILABLE) Ui.log("خطأ: الصوت العربي غير متوفر في محرك النطق")
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-    override fun onInterrupt() { job?.cancel() }
+
+    override fun onInterrupt() {
+        job?.cancel()
+        Ui.log("تمت مقاطعة الخدمة")
+    }
 
     override fun onDestroy() {
         Ui.service = null
+        Ui.log("توقفت خدمة التحكم")
         scope.cancel()
         tts?.shutdown()
         super.onDestroy()
@@ -60,12 +93,14 @@ class AssistantService : AccessibilityService() {
     }
 
     fun say(text: String) {
-        Ui.status = text
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "musaidi")
+        Ui.log(text)
+        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "musaidi")
+        if (result != TextToSpeech.SUCCESS) Ui.log("خطأ: تعذر نطق الرد")
     }
 
     fun run(command: String) {
         job?.cancel()
+        Ui.log("الأمر: $command")
         job = scope.launch { Agent(this@AssistantService).run(command) }
     }
 
@@ -97,13 +132,26 @@ class AssistantService : AccessibilityService() {
     }
 
     fun openApp(name: String): Boolean {
-        if (name.isBlank()) return false
-        val all = apps()
-        val pkg = all.entries.firstOrNull { it.key.equals(name, true) }?.value
-            ?: all.entries.firstOrNull { it.key.contains(name, true) }?.value ?: return false
-        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        return true
+        fun key(s: String) = norm(s).replace(" ", "")
+        val base = key(name.removePrefix("تطبيق "))
+        val short = base.removePrefix("ال")
+        val wanted = listOfNotNull(base, short, aliases[base], aliases[short]).filter { it.isNotBlank() }
+        val all = apps().entries
+        val pkg = wanted.firstNotNullOfOrNull { w -> all.firstOrNull { key(it.key) == w }?.value }
+            ?: wanted.firstNotNullOfOrNull { w -> all.firstOrNull { key(it.key).contains(w) }?.value }
+        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+        if (intent == null) {
+            Ui.log("خطأ: لم أجد التطبيق «$name»")
+            return false
+        }
+        return try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Ui.log("تم طلب فتح «$name»")
+            true
+        } catch (e: Exception) {
+            Ui.log("خطأ في فتح التطبيق: ${e.message}")
+            false
+        }
     }
 
     fun isRisky(text: String) = risky.any { text.contains(it, true) }
@@ -119,8 +167,7 @@ class AssistantService : AccessibilityService() {
         if (n?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
         val r = Rect()
         node.getBoundsInScreen(r)
-        val point = PointF(r.exactCenterX(), r.exactCenterY())
-        return gesture(listOf(point), 80)
+        return gesture(listOf(PointF(r.exactCenterX(), r.exactCenterY())), 80)
     }
 
     fun type(text: String): Boolean {
