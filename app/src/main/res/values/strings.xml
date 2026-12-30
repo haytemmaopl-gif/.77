@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">مساعدي</string>
+    <string name="service_desc">يقرأ الشاشة وينفّذ النقر والتمرير والرسم بأمرك. تُرسَل نصوص الشاشة إلى نموذج الذكاء الاصطناعي.</string>
+</resources>
